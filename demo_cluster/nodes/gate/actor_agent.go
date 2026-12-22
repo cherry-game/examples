@@ -1,19 +1,20 @@
 // ActorAgent: 每条客户端连接对应一个实例, 是"这条连接"在网关侧的全部状态。
 //
-// 创建时机见 gate.go 的 SetOnNewAgent:
+// 【v1.8.x】pomelo.Gate 在接入新连接时会:
+//  1. 创建 Agent(代表这条连接)
+//  2. 调用 SetNewAgentFunc 工厂得到本连接的 actor handler
+//  3. 以 sid 为 actorID 创建独立 Actor, 路径是 "<节点id>.<sid>"
+//  4. 启动 Agent 的读写协程
 //
-//	agentActor.Child().Create(newAgent.SID(), childActor)   // actorID == sid
-//
-// 于是路径是 "<节点id>.user.<sid>"。之所以一连接一个 actor, 是因为:
-//   - actor 内部字段天然串行访问, 不需要为每个连接加锁
-//   - 玩家断线时, actor 退出即可自动清理它占用的资源
+// 默认的 pomelo.AgentActor 已经注册了 response / push / kick 三个下发 handler,
+// 我们嵌入它并补充网关业务: 登录、写入 session、断线清理与顶号处理。
 package gate
 
 import (
+	ccode "github.com/cherry-game/cherry/code"
 	cstring "github.com/cherry-game/cherry/extend/string"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
-	cactor "github.com/cherry-game/cherry/net/actor"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
 	cproto "github.com/cherry-game/cherry/net/proto"
 	"github.com/cherry-game/examples/demo_cluster/internal/code"
@@ -24,24 +25,31 @@ import (
 	"github.com/cherry-game/examples/demo_cluster/internal/token"
 )
 
-var (
-	// duplicateLoginCode "顶号"时发给旧连接的踢人包内容。
-	// 它在 gate.Run() 里预先算好 —— 因为每个连接都会并发创建 ActorAgent,
-	// 若在每个 ActorAgent.OnInit() 里赋值, 就是对同一变量的并发写(数据竞争)。
-	duplicateLoginCode []byte
-)
-
 type (
 	// ActorAgent 每个网络连接对应一个ActorAgent
 	ActorAgent struct {
-		cactor.Base
+		pomelo.AgentActor      // 组合通用 agent actor: 单连接 response/push/kick
+		closing           bool // 防止断线清理重复执行
 	}
 )
 
+// NewActorAgent 创建连接专属的 actor。由 Gate.SetNewAgentFunc 在 agent.Run() 之前同步调用。
+func NewActorAgent(agent *pomelo.Agent) *ActorAgent {
+	a := &ActorAgent{
+		AgentActor: *pomelo.NewAgentActor(agent),
+	}
+
+	// 【v1.8.x 约定】AddOnClose 必须在连接工厂中、agent.Run() 之前同步注册;
+	// 回调运行在连接的写协程上, 只能向 actor 投递消息, 不能直接读写 actor 字段。
+	agent.AddOnClose(a.onSessionClose)
+
+	return a
+}
+
 // OnInit 注册本连接需要处理的消息。
 func (p *ActorAgent) OnInit() {
-	// duplicateLoginCode 已在 gate.Run() 中预先算好(见 gate.go),
-	// 这里不再赋值: OnInit 会在每个连接创建时并发执行, 直接写包级变量会造成数据竞争。
+	// 先注册通用 AgentActor 的 response / push / kick 三个下发 handler
+	p.AgentActor.OnInit()
 
 	// Local: 客户端消息经路由后投递进来(route.go 里的 LocalDataRoute)
 	p.Local().Register("login", p.login)
@@ -50,6 +58,7 @@ func (p *ActorAgent) OnInit() {
 	// 注意即使是同节点的调用也走 Remote —— 所以别按"本地/远程"去理解,
 	// 应该理解成"按路由投递"和"按函数调用"这两条不同的通道。
 	p.Remote().Register("setSession", p.setSession)
+	p.Remote().Register("closeAgent", p.closeAgent)
 }
 
 // setSession 把 game 节点算出来的会话数据写回这条连接。
@@ -64,11 +73,8 @@ func (p *ActorAgent) setSession(req *pb.StringKeyValue) {
 		return
 	}
 
-	// ActorID 就是 sid(创建时用的就是 sid), 所以按 sid 反查 Agent。
-	// 第二个参数传 0 表示"这次只按 sid 找"; 传 uid 则是按 sid 优先、找不到再按 uid 找。
-	if agent, ok := pomelo.GetAgent(p.ActorID(), 0); ok {
-		agent.SetData(req.Key, req.Value)
-	}
+	// 【v1.8.x】通过嵌入的 AgentActor 直接拿到本连接对应的 Agent, 无需再按 sid 反查。
+	p.Agent().SetData(req.Key, req.Value)
 }
 
 // login 用户登录，验证帐号 (*pb.LoginResponse, int32)
@@ -80,10 +86,7 @@ func (p *ActorAgent) setSession(req *pb.StringKeyValue) {
 //  3. 到 center 节点换取 uid(同一平台账号始终是同一个 uid)
 //  4. 把 uid 绑到这条连接上, 并处理"顶号"
 func (p *ActorAgent) login(session *cproto.Session, req *pb.LoginRequest) {
-	agent, found := pomelo.GetAgent(p.ActorID(), 0)
-	if !found {
-		return
-	}
+	agent := p.Agent()
 
 	// 验证token
 	userToken, errCode := p.validateToken(req.Token)
@@ -116,9 +119,9 @@ func (p *ActorAgent) login(session *cproto.Session, req *pb.LoginRequest) {
 		return
 	}
 
-	// 挤掉之前的agent
+	// 挤掉本网关上的旧连接
 	if oldAgent != nil {
-		oldAgent.Kick(duplicateLoginCode, true)
+		oldAgent.Kick(&cproto.I32{Value: code.PlayerDuplicateLogin}, true)
 	}
 
 	// 通知其他网关节点, 把它们上面同一个 uid 的旧连接也踢掉
@@ -166,43 +169,57 @@ func (p *ActorAgent) validateToken(base64Token string) (*token.Token, int32) {
 //
 // 多网关部署时, 同一个账号可能之前连的是 gate-2, 现在连到了 gate-1,
 // 光在本地踢是不够的, 必须广播给所有同类节点。
+//
+// 【v1.8.x】旧版会把消息发给对端网关的解析器 actor("节点id.user"),
+// 由它按 uid 查找连接。新版每条连接是独立 Agent Actor, 没有统一的解析器 actor,
+// 因此每个网关额外注册一个 ActorKick(actorID = "playerKick")来承接这类广播。
 func (p *ActorAgent) checkGateSession(uid cfacade.UID) {
-	rsp := &cproto.PomeloKick{
-		Uid:    uid,
-		Reason: duplicateLoginCode,
-	}
-
 	// Discovery() 是发现服务, 拿到的就是 master 维护的节点列表。
 	// 这里取"所有 gate 节点(除了自己)"。
 	members := p.App().Discovery().ListByType(p.App().NodeType(), p.App().NodeID())
 	for _, member := range members {
-		// user是gate.go里自定义的agentActorID
-		actorPath := cfacade.NewPath(member.GetNodeID(), "user")
-		// 目标不是某个具体连接, 而是对端网关的解析器 actor —— 它内部再按 uid 找到连接
-		p.Call(actorPath, pomelo.KickFuncName, rsp)
+		// 目标是对端网关的 ActorKick, 它收到后按 uid 查找本网关上的连接并踢掉
+		targetPath := cfacade.NewPath(member.GetNodeID(), ActorKickID)
+		p.Call(targetPath, "kickUID", &pb.Int64{
+			Value: uid,
+		})
 	}
 }
 
-// onSessionClose  当agent断开时，关闭对应的ActorAgent
+// onSessionClose 当 agent 关闭时被触发(运行在连接的写协程上)。
 //
-// 在 gate.go 的 SetOnNewAgent 里通过 newAgent.AddOnClose 注册。
-// 注意这里运行在连接的收尾路径上, 只做轻量的通知, 不要做耗时操作。
-func (p *ActorAgent) onSessionClose(agent *pomelo.Agent) {
-	// 没走过 login 的连接不会写 ServerID, 直接忽略
-	serverId := agent.GetData(sessionKey.ServerID)
-	if serverId == "" {
+// 【v1.8.x 约定】框架不会自动回收连接对应的 Agent Actor, 需要业务在连接关闭后
+// 自投递一条消息给 actor, 在 actor 自己的 goroutine 上完成清理并调用 Exit()。
+func (p *ActorAgent) onSessionClose(_ *pomelo.Agent) {
+	if ccode.IsFail(p.Call(p.PathString(), "closeAgent", nil)) {
+		// actor 已经不可达(例如正在停机), 直接退出兜底
+		p.Exit()
+	}
+}
+
+// closeAgent 断线清理, 运行在 ActorAgent 自己的 goroutine 上。
+func (p *ActorAgent) closeAgent() {
+	// 防止重复执行(Exit 排空期间可能收到重复的 closeAgent)
+	if p.closing {
 		return
 	}
+	p.closing = true
 
-	// 通知game节点关闭session
-	childId := cstring.ToString(agent.UID())
-	if childId != "" {
-		// 目标是 game 节点上的那个玩家子 actor: "game节点id.player.玩家uid"
-		targetPath := cfacade.NewChildPath(serverId, "player", childId)
-		p.Call(targetPath, "sessionClose", nil)
+	agent := p.Agent()
+
+	// 没走过 login 的连接不会写 ServerID, 直接退出即可
+	serverId := agent.GetData(sessionKey.ServerID)
+	if serverId != "" {
+		// 通知game节点关闭session
+		if childId := cstring.ToString(agent.UID()); childId != "" {
+			// 目标是 game 节点上的那个玩家子 actor: "game节点id.player.玩家uid"
+			targetPath := cfacade.NewChildPath(serverId, "player", childId)
+			p.Call(targetPath, "sessionClose", nil)
+		}
 	}
 
-	// 自己退出。actor 退出后, 它占用的资源会被框架回收。
-	p.Exit()
 	clog.Infof("sessionClose path = %s", p.Path())
+
+	// actor 退出后, 它占用的 goroutine 与 actorMap 条目会被框架回收。
+	p.Exit()
 }

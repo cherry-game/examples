@@ -11,15 +11,15 @@ import (
 
 // Component 启动时,检查center节点是否存活
 //
-// 注意: cherry v1.6.x 起, discovery 的 worker 节点要等应用进入 Running 状态后
-// 才会向 master 注册, 而 Running 是在所有组件的 OnAfterInit() 返回之后才置位的。
-// 若像旧版本那样在 OnAfterInit() 里阻塞等待 center, 会与 discovery 注册互相等待:
+// 【v1.8.x 生命周期】Application 启动顺序:
 //
-//	等待 center 出现 -> 需要 discovery 已注册 -> 需要 OnAfterInit 返回 -> 正卡在等待里
+//	Set → Init → OnAfterInit → netParser.Load → running=1 → OnRunning
 //
-// 因此这里改为后台协程轮询, 让节点先正常完成启动与注册, 再确认 center 是否就绪。
+// 发现服务(nats 模式)的客户端在进入 Running 状态后(OnRunning 阶段)才开始注册心跳,
+// 所以这里选择在 OnRunning 里启动后台协程轮询 center, 既不会与 discovery 注册互相等待,
+// 也不会阻塞主协程(OnRunning 要求非阻塞)。OnStop 时关闭 stop 让轮询协程立即退出。
 type Component struct {
-	cherryFacade.Component
+	cherryFacade.ComponentBase
 
 	stop     chan struct{} // 关闭信号, 由 OnStop 关闭
 	stopOnce sync.Once
@@ -35,7 +35,8 @@ func (c *Component) Name() string {
 	return "run_check_component"
 }
 
-func (c *Component) OnAfterInit() {
+// OnRunning 在应用进入运行状态后调用(主协程), 这里只启动后台协程, 不阻塞。
+func (c *Component) OnRunning() {
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()

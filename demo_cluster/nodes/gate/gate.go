@@ -12,7 +12,7 @@
 //	:10010  websocket  给 h5 客户端用(取自配置里本节点的 address)
 //
 // 可以横向扩展: 再起一个 nodeID 为 gc-gate-2 的实例即可, 配置里 gate 的
-// node_id 写的是正则 "^gc-gate-\\d+$"。多个网关之间的顶号靠 checkGateSession 互相通知。
+// node_id 写的是正则 "^gc-gate-\\d+$"。多个网关之间的顶号靠 ActorKick 互相通知。
 package gate
 
 import (
@@ -24,9 +24,7 @@ import (
 	cconnector "github.com/cherry-game/cherry/net/connector"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
 	"github.com/cherry-game/cherry/net/parser/simple"
-	cproto "github.com/cherry-game/cherry/net/proto"
 	cherryGops "github.com/cherry-game/components/gops"
-	"github.com/cherry-game/examples/demo_cluster/internal/code"
 	checkCenter "github.com/cherry-game/examples/demo_cluster/internal/component/check_center"
 	"github.com/cherry-game/examples/demo_cluster/internal/data"
 )
@@ -42,15 +40,6 @@ func Run(profileFilePath, nodeID string) {
 		cherry.Cluster,
 	)
 
-	// 预计算"重复登录"的踢人包。
-	// 该值只取决于固定的错误码, 所有连接的结果都一样, 所以节点启动时算一次即可。
-	// 原先是在每个 ActorAgent 的 OnInit() 里给这个包级变量赋值,
-	// 而每个客户端连接都会并发创建 ActorAgent, 于是产生对同一变量的并发写(数据竞争,
-	// 用 `go build -race` 可以复现)。
-	duplicateLoginCode, _ = app.Serializer().Marshal(&cproto.I32{
-		Value: code.PlayerDuplicateLogin,
-	})
-
 	// 设置网络数据包解析器
 	netParser := buildPomeloParser(app)
 	//netParser := buildSimpleParser(app)
@@ -62,6 +51,15 @@ func Run(profileFilePath, nodeID string) {
 	// 注册数据配表组件，具体详见data-config的使用方法和参数配置
 	app.Register(data.New())
 
+	// 注册业务 actor。
+	//
+	// 【v1.8.x】每个客户端连接本身就是一个独立的 Agent Actor(由 Gate 在连接接入时创建,
+	// actorID = sid, 路径 = "节点id.sid")；这里额外注册的 ActorKick 是全节点唯一的
+	// 网关踢人 actor, 用来接收其他网关发来的"顶号"通知。
+	app.AddActors(
+		&ActorKick{},
+	)
+
 	//启动cherry引擎
 	app.Startup()
 }
@@ -69,28 +67,38 @@ func Run(profileFilePath, nodeID string) {
 // buildPomeloParser 构建 pomelo 协议的解析器(示例实际使用的方案)。
 //
 // pomelo 是网易开源的游戏网络协议, h5 客户端和压测机器人用的都是它。
-// "解析器"(INetParser)负责: 监听端口 -> 收发数据包 -> 解码成 route + 消息体 -> 交给路由函数。
+// "解析器"(INetParser)负责: 连接器管理、协议编解码、创建 Agent 与 Agent Actor、
+// 把解码后的 route + 消息体交给路由函数。
 func buildPomeloParser(app *cherry.AppBuilder) cfacade.INetParser {
-	// 使用pomelo网络数据包解析器。
-	// "user" 既是该解析器 actor 的 actorID, 也是每条连接子 actor 的父节点名。
-	agentActor := pomelo.NewActor("user")
+	// 【v1.8.x】pomelo.NewGate(app) 取代了旧版的 pomelo.NewActor("user"):
+	//   - Gate 本身不再是 actor, 只负责协议配置、连接器与"每连接 Agent Actor"的装配
+	//   - 客户端连接对应的 actor 由 Gate 在接入时创建: actorID = sid, 路径 = "节点id.sid"
+	//   - 不再有 "节点id.user" 解析器 actor, 也没有 "节点id.user.<sid>" 子 actor
+	gate := pomelo.NewGate(app)
+
+	// 协议参数必须在 Gate.Load()(引擎启动时自动调用)之前配置完成, 运行期不可变。
+	gate.Command().SetHeartbeat(60 * time.Second) // 心跳间隔, 握手时下发给客户端
+	gate.Command().SetWriteBacklog(64)            // 写缓冲积压数量
+	gate.Command().SetReadMaxPacketSize(1 << 20)  // 读包上限(默认 16MB)
+	gate.Command().SetWriteMaxPacketSize(1 << 20) // 写包上限(默认 16MB)
+	// 设置数据路由函数
+	gate.Command().SetOnDataRoute(onPomeloDataRoute)
+
 	//创建一个tcp监听，用于client/robot压测机器人连接网关tcp
-	agentActor.AddConnector(cconnector.NewTCP(":10011"))
+	gate.AddConnector(cconnector.NewTCP(":10011"))
 	//再创建一个websocket监听，用于h5客户端建立连接
-	agentActor.AddConnector(cconnector.NewWS(app.Address()))
-	//当有新连接创建Agent时，启动一个自定义(ActorAgent)的子actor
-	agentActor.SetOnNewAgent(func(newAgent *pomelo.Agent) {
-		childActor := &ActorAgent{}
-		// 连接断开时回调, 由子 actor 负责通知 game 节点关闭对应的玩家会话
-		newAgent.AddOnClose(childActor.onSessionClose)
-		// actorID == sid, 于是每个连接的子 actor 路径是 "<节点id>.user.<sid>"
-		agentActor.Child().Create(newAgent.SID(), childActor)
+	gate.AddConnector(cconnector.NewWS(app.Address()))
+
+	// 【v1.8.x】为每条新连接创建自定义的 Agent Actor。
+	//
+	// 工厂函数在 agent.Run() 之前被同步调用, 因此 ActorAgent 内部可以安全地
+	// 注册 Agent.AddOnClose(断线回调)。默认的 pomelo.NewAgentActor 已处理
+	// response / push / kick 下发消息, ActorAgent 在其基础上扩展了登录与顶号逻辑。
+	gate.SetNewAgentFunc(func(agent *pomelo.Agent) cfacade.IActorHandler {
+		return NewActorAgent(agent)
 	})
 
-	// 设置数据路由函数
-	agentActor.SetOnDataRoute(onPomeloDataRoute)
-
-	return agentActor
+	return gate
 }
 
 // buildSimpleParser 构建简单的网络数据包解析器(备用方案, 当前未启用)
@@ -100,18 +108,13 @@ func buildPomeloParser(app *cherry.AppBuilder) cfacade.INetParser {
 // 与 pomelo 的区别: simple 走的是"消息号(mid)"而不是 route 字符串,
 // 需要先用 AddNodeRoute 把消息号映射到目标 actor 和函数上。
 //
-// 注意: 自定义路由请实现 `SetOnDataRoute(fn)` 并传入自己的路由函数,
-// 这里不提供默认实现。
+// 注意: simple 解析器自身是一个 actor(这里的 "user"), 每条连接会在其下创建子 actor,
+// 业务需要在自己的 SetOnNewAgent 回调里创建子 actor 并注册消息处理函数
+// (h5 客户端与压测机器人使用 pomelo 协议, 因此这里只演示解析器配置)。
 func buildSimpleParser(app *cherry.AppBuilder) cfacade.INetParser {
-	agentActor := simple.NewActor("user")
+	agentActor := simple.NewActor(app, "user")
 	agentActor.AddConnector(cconnector.NewTCP(":10011"))
 	agentActor.AddConnector(cconnector.NewWS(app.Address()))
-
-	agentActor.SetOnNewAgent(func(newAgent *simple.Agent) {
-		childActor := &ActorAgent{}
-		//newAgent.AddOnClose(childActor.onSessionClose)
-		agentActor.Child().Create(newAgent.SID(), childActor)
-	})
 
 	// 设置大头&小头
 	agentActor.SetEndian(binary.LittleEndian)
@@ -119,12 +122,11 @@ func buildSimpleParser(app *cherry.AppBuilder) cfacade.INetParser {
 	agentActor.SetHeartbeatTime(60 * time.Second)
 	// 设置积压消息数量
 	agentActor.SetWriteBacklog(64)
-
-	// 设置数据路由函数(未设置时使用 simple 解析器的默认路由)
-	// agentActor.SetOnDataRoute(你的路由函数)
+	// 设置单条消息的数据长度上限
+	agentActor.SetMaxDataLength(64 * 1024)
 
 	// 设置消息节点路由(建议配合data-config组件进行使用)
-	// mid = 1 的消息路由到  gate节点.user的Actor.login函数上
+	// mid = 1 的消息路由到 gate节点.user 的 login 函数上
 	agentActor.AddNodeRoute(1, &simple.NodeRoute{
 		NodeType: "gate",
 		ActorID:  "user",

@@ -3,6 +3,7 @@ package player
 import (
 	"time"
 
+	ccode "github.com/cherry-game/cherry/code"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/cherry-game/cherry/net/parser/pomelo"
@@ -32,13 +33,15 @@ func (p *ActorPlayers) OnInit() {
 }
 
 func (p *ActorPlayers) OnFindChild(msg *cfacade.Message) (cfacade.IActor, bool) {
-	// 动态创建 player child actor
+	// 动态创建 player child actor。
+	// 【v1.8.x】Child().Create 返回 (cfacade.IActor, int32 状态码),
+	// 用 cherry/code 包的 IsFail 判断是否创建成功。
 	childID := msg.TargetPath().ChildID
-	childActor, err := p.Child().Create(childID, &actorPlayer{
+	childActor, errCode := p.Child().Create(childID, &actorPlayer{
 		isOnline: false,
 	})
 
-	if err != nil {
+	if ccode.IsFail(errCode) {
 		return nil, false
 	}
 

@@ -11,12 +11,17 @@
 - 消息如何从客户端一路路由到 game 节点的某个玩家 actor
 - 网关的登录态校验（token → uid 绑定）与"顶号"处理
 - 跨节点 rpc 调用（`Call` / `CallWait`）
+- **v1.8.x 新前端架构**：`pomelo.NewGate(app)`、每连接独立 Agent Actor、
+  `gate.Command()` 协议配置、自定义 `AgentActor` 与断线清理
+- **v1.8.x 组件生命周期**：`ComponentBase`、`OnRunning`（`check_center` 组件）
+- **v1.8.x 子 actor 动态创建**：`OnFindChild` + `Child().Create` 返回 `cherryCode` 状态码
 
 **建议先把 [demo_chat](../demo_chat) 读完再来看这里**，actor、route、session 这些概念在那边讲得更细。
 
 ## 要求
 
-- GO >= 1.24 (cherry v1.6.x 要求 go 1.24.0 以上)
+- Go 版本 **>= 1.26**（cherry v1.8.x 的 go.mod 要求 go 1.26.0）
+- cherry v1.8.x、components v1.8.x
 - nats.io >= 2.0
 
 ## 架构
@@ -56,19 +61,32 @@
 客户端 ──① GET /login─────────────▶ web      换取 token
        ◀──── token, 区服列表 ──────
 
-客户端 ──② tcp/ws 连接 ────────────▶ gate     建 Agent + 子 actor(sid)
+客户端 ──② tcp/ws 连接 ────────────▶ gate     建 Agent + 独立 Agent Actor(sid)
+                                               路径 = gc-gate-1.<sid>
        ── gate.user.login(token) ─▶ gate     ActorAgent.login()
                                               校验 token → 向 center 换 uid → Bind
        ◀──── LoginResponse ────────
 
 客户端 ──③ game.player.enter ──────▶ gate     route 第一段是 game，不是本节点
                                     gate ──转发(nats)──▶ game.ActorPlayers
-                                                        └ 按 uid 找到 player 子 actor
+                                                        └ 按 uid 找到/创建 player 子 actor
        ◀──── 响应 ──────────────────
 ```
 
 关键点：**gate 不处理游戏逻辑，只做校验和转发**；真正处理的是 game 节点上那个
 以玩家 uid 命名的子 actor（路径 `10001.player.<uid>`）。
+
+### v1.8.x 网关架构要点
+
+- 旧版的 `pomelo.NewActor("user")` 已移除，改为 `pomelo.NewGate(app)` + `gate.SetNewAgentFunc(...)`；
+- 每条客户端连接都是一个**独立的 Agent Actor**（`actorID = sid`，路径 `节点id.sid`），
+  不再有 `节点id.user.<sid>` 这样的子 actor；
+- `ActorAgent` 嵌入 `pomelo.AgentActor`（默认处理 `response` / `push` / `kick`），
+  补充了 `login` / `setSession` / `closeAgent`；
+- 框架不会自动回收连接 Actor：工厂函数中同步注册 `Agent.AddOnClose`，
+  连接关闭时自投递 `closeAgent` 消息，由 Actor 串行清理并 `Exit()`；
+- 跨网关顶号：每个网关注册一个 `ActorKick`（路径 `节点id.playerKick`），
+  收到广播后按 uid 调用 `pomelo.GetAgentWithUID` 踢掉本网关上的旧连接。
 
 ## 配置
 
@@ -162,7 +180,7 @@
 | --- | --- |
 | `master` | 发现服务节点 |
 | `center` | 中心服节点 |
-| `gate` | 网关节点。**路由规则在 `route.go`，建议重点读** |
+| `gate` | 网关节点。**路由规则在 `route.go`，连接 actor 在 `actor_agent.go`，跨网关踢人在 `actor_kick.go`，建议重点读** |
 | `game` | 游戏逻辑节点 |
 | `web` | http 节点（含 h5 客户端） |
 | `main.go` | 所有节点的统一入口，用命令行参数区分 |
@@ -185,6 +203,10 @@ master 没有最先启动。master 负责维护节点列表，它不在就没有
 
 **修改了 `.proto` 后编译报错**
 需要重新生成：运行 `build_go_protocol.bat`，它会输出到 `internal/pb/`。
+
+**网关日志出现 `Child actor not found`**
+确认消息已投递到连接自己的 Agent Actor（`agent.AgentPath()`，即 `节点id.<sid>`），
+而不是旧版的 `节点id.user.<sid>`。v1.8.x 已没有 `user` 解析器 actor。
 
 ## 运行截图
 

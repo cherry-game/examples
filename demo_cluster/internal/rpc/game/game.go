@@ -1,12 +1,9 @@
 package rpcGame
 
 import (
-	"fmt"
-
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	cproto "github.com/cherry-game/cherry/net/proto"
-	"github.com/cherry-game/examples/demo_cluster/internal/pb"
 	sessionKey "github.com/cherry-game/examples/demo_cluster/internal/session_key"
 )
 
@@ -26,10 +23,7 @@ func SessionClose(app cfacade.IApplication, session *cproto.Session) {
 		return
 	}
 
-	targetPath := fmt.Sprintf("%s.%s.%s", nodeID, playerActor, session.Sid)
-	app.ActorSystem().Call("", targetPath, sessionClose, &pb.Int64{
-		Value: session.Uid,
-	})
-
-	//clog.Infof("send close session to game node. [node = %s, uid = %d]", nodeID, session.Uid)
+	// 目标：game 节点上的玩家子 actor "game节点id.player.<玩家uid>"
+	targetPath := cfacade.NewChildPath(nodeID, playerActor, session.Uid)
+	app.ActorSystem().Call("", targetPath, sessionClose, nil)
 }
