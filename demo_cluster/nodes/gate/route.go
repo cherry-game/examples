@@ -39,14 +39,17 @@ var (
 // onDataRoute 数据路由规则
 //
 // 登录逻辑:
-// 1.(建立连接)客户端建立连接，服务端对应创建一个agent用于处理玩家消息,actorID == sid
+// 1.(建立连接)客户端建立连接，服务端为这条连接创建一个独立的 Agent Actor
+//
+//	(actorID = sid, 路径 = "<节点id>.<sid>"), 由 ActorAgent 处理这条连接的协议
+//
 // 2.(用户登录)客户端进行帐号登录验证，通过uid绑定当前sid
 // 3.(角色登录)客户端通过'beforeLoginRoutes'中的协议完成角色登录
 //
 // 与 demo_chat 的 onDataRoute 相比, 这里多了"跨节点转发"的分支:
 // route 的第一段是 nodeType, 决定这条消息该由哪种节点处理。
 func onPomeloDataRoute(agent *pomelo.Agent, route *pmessage.Route, msg *pmessage.Message) {
-	// 每条消息一个 session 快照, 里面带着这条连接的 sid/uid 和 agent.SetData 存下的键值。
+	// 每条消息一个 session 快照, 里面带着这条连接的 sid/uid/agentPath 和 agent.SetData 存下的键值。
 	session := agent.NewSession(msg.ID)
 
 	// agent没有"用户登录",且请求不是第一条协议，则踢掉agent，断开连接
@@ -59,13 +62,11 @@ func onPomeloDataRoute(agent *pomelo.Agent, route *pmessage.Route, msg *pmessage
 
 	// 比较 route 的第一段(期望的节点类型)与当前节点的类型:
 	//
-	//	相同 -> 本节点处理。投递到子 actor "节点id.gate.<sid>", 由 ActorAgent 的 login 处理
+	//	相同 -> 本节点处理。投递到这条连接自己的 Agent Actor(agent.AgentPath() = "节点id.<sid>"),
+	//	        由 ActorAgent 的 login 处理
 	//	不同 -> 转发给对应类型的节点, 通常是 game 节点
 	if agent.NodeType() == route.NodeType() {
-		targetPath := cfacade.NewChildPath(agent.NodeID(), route.HandleName(), session.Sid)
-		// cherry v1.6.8 起 LocalDataRoute/ClusterLocalDataRoute 不再接收 session 参数,
-		// session 由框架内部按 msg 构建; 这里的 session 仍用于上面的字段读取。
-		pomelo.LocalDataRoute(agent, route, msg, targetPath)
+		pomelo.LocalDataRoute(agent, route, msg, agent.AgentPath())
 	} else {
 		gameNodeRoute(agent, session, route, msg)
 	}
@@ -101,8 +102,9 @@ func gameNodeRoute(agent *pomelo.Agent, session *cproto.Session, route *pmessage
 
 	// actor 路径是三段式 "game节点id.player.玩家uid":
 	//
-	//	game 节点的 ActorPlayers actor 收到后, 会按第三段(uid)找到或创建对应的 player 子 actor,
-	//	再把消息交给它 —— 详见 nodes/game/module/player/actor_players.go
+	//	game 节点的 ActorPlayers actor 收到后, 会通过 OnFindChild 按第三段(uid)
+	//	找到或创建对应的 player 子 actor, 再把消息交给它
+	//	—— 详见 nodes/game/module/player/actor_players.go
 	childId := cstring.ToString(session.Uid)
 	targetPath := cfacade.NewChildPath(serverId, route.HandleName(), childId)
 

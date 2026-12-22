@@ -7,12 +7,28 @@
 
 | 项 | 要求 |
 | --- | --- |
-| Go | **>= 1.24**（cherry v1.6.x 的 go.mod 要求 go 1.24.0） |
+| Go | **>= 1.26**（cherry v1.8.x 的 go.mod 要求 go 1.26.0） |
+| cherry / components | **v1.8.x**（示例已适配 v1.8.x 的 API 与生命周期） |
 | nats | 只有 `demo_cluster` / `test_discovery` 需要，仓库自带 `3rd/nats-server/nats-server.exe` |
 | MySQL | 只有 `demo_gorm` 需要 |
 | Redis | 只有 `test_redis` 需要 |
 
 没写过 Go 的话，先看[环境安装与配置](https://github.com/cherry-game/cherry/blob/master/_docs/env-setup.md)。
+
+## 已适配 cherry v1.8.x
+
+`demo_chat` 与 `demo_cluster` 已更新到 cherry / components v1.8.x，并重点演示了该版本的框架能力：
+
+- **新 pomelo 前端**：`pomelo.NewGate(app)` 替代旧的 `pomelo.NewActor("user")`，
+  每条客户端连接一个独立 Agent Actor（`actorID = sid`，路径 `节点id.sid`）
+- **协议配置**：`gate.Command().SetHeartbeat / SetWriteBacklog / SetReadMaxPacketSize /
+  SetWriteMaxPacketSize / SetOnDataRoute`
+- **自定义连接 Actor**：`gate.SetNewAgentFunc(...)` 返回嵌入 `pomelo.AgentActor` 的子类，
+  在工厂内同步注册 `Agent.AddOnClose`，断线后自投递消息并 `Exit()`
+- **ActorSystem 参数**：`app.SetActorOptions(cactor.WithCallTimeout / WithExecutionTimeout / ...)`
+- **组件生命周期**：`ComponentBase` + `OnRunning`（`check_center` 组件在运行态启动后台轮询）
+- **Actor 能力**：`Timer()`、`OnStop()`、`OnFindChild` 动态创建子 actor（`Child().Create` 返回 `cherryCode`）
+- **统一状态码/错误模型**：`cherry/code` 状态码、`CherryError` 结构化错误
 
 ## 推荐学习路径
 
@@ -104,6 +120,12 @@ Websocket connector listening at Address :34590
 并且 **master 节点必须最先启动**。
 
 **用 `go build -race` 时看到 `WARNING: DATA RACE`**
-cherry v1.6.8 的框架内部有两处已知的数据竞争（`Application.Running()` 的非原子读、
-`Member.LastAt` 的无锁写）。在 amd64 上功能不受影响，但会让 `-race` 构建报错。
-这两处在框架仓库，不在本示例仓库内。
+cherry v1.8.x 已修复 v1.6.x 中的已知数据竞争（`Application.Running()` 非原子读、
+`Member.LastAt` 无锁写、pomelo Client 并发热点等），可以放心使用 `-race` 构建与测试。
+如仍出现告警，请先确认 `go.mod` 中的 cherry 版本为 v1.8.x。
+
+**从 v1.6.x 升级后编译报错**
+v1.8.x 有若干破坏性变更，本仓库示例已同步更新，可对照参考：
+`pomelo.NewActor` → `pomelo.NewGate`、`facade.Component` → `facade.ComponentBase`、
+`Child().Create` 返回值改为 `(IActor, int32)`、`session.ActorPath()` 改为 `session.AgentPath`、
+Go 版本要求提升至 1.26。

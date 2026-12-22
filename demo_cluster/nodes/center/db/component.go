@@ -11,7 +11,7 @@ var (
 )
 
 type Component struct {
-	cherryFacade.Component
+	cherryFacade.ComponentBase
 }
 
 func (c *Component) Name() string {

@@ -131,8 +131,10 @@ func (p *actorPlayer) playerEnter(session *cproto.Session, req *pb.Int64) {
 	// 保存进入游戏的玩家对应的agentPath
 	online.BindPlayer(playerId, playerTable.UID, session.AgentPath)
 
-	// 设置网关节点session的PlayerID属性
-	p.Call(session.ActorPath(), "setSession", &pb.StringKeyValue{
+	// 设置网关节点session的PlayerID属性。
+	// session.AgentPath 是网关侧这条连接对应的 Agent Actor 路径("网关节点id.<sid>"),
+	// 由网关在路由消息时写入 session, 跨节点后依然保留。
+	p.Call(session.AgentPath, "setSession", &pb.StringKeyValue{
 		Key:   sessionKey.PlayerID,
 		Value: cstring.ToString(playerId),
 	})

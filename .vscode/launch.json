@@ -1,34 +1,42 @@
 {
+    // 调试前请先启动 nats（demo_cluster / test_discovery 需要）：
+    //   Windows: 3rd/nats-server/run_nats.bat
+    // demo_cluster 的节点读取相对路径配置与静态文件，cwd 必须是 demo_cluster/nodes；
+    // demo_chat 的 cwd 必须是 demo_chat/room；demo_gorm 的 cwd 必须是 demo_gorm。
     "version": "0.2.0",
     "configurations": [
         {
-            "name":"demo-chat",
-            "type":"go",
-            "request":"launch",
-            "mode":"debug",
-            "program":"${workspaceFolder}/demo_chat/room",
-            "console" :"integratedTerminal"
+            "name": "demo-chat",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}/demo_chat/room",
+            "cwd": "${workspaceFolder}/demo_chat/room",
+            "console": "integratedTerminal"
         },
         {
-            "name":"demo-gorm",
-            "type":"go",
-            "request":"launch",
-            "mode":"debug",
-            "program":"${workspaceFolder}/demo_gorm",
-            "console" :"integratedTerminal"
+            "name": "demo-gorm",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}/demo_gorm",
+            "cwd": "${workspaceFolder}/demo_gorm",
+            "console": "integratedTerminal"
         },
         {
-            "name":"---------------",
-            "type":"go",
-            "request":"launch"
+            "name": "----------------",
+            "type": "go",
+            "request": "launch"
         },
         {
+            // 发现服务节点，必须最先启动
             "name": "gc-master",
             "type": "go",
             "request": "launch",
             "mode": "debug",
             "program": "${workspaceFolder}/demo_cluster/nodes/main.go",
-            "console" :"integratedTerminal",
+            "cwd": "${workspaceFolder}/demo_cluster/nodes",
+            "console": "integratedTerminal",
             "args": [
                 "master",
                 "--path=../../config/demo-cluster.json",
@@ -36,12 +44,14 @@
             ]
         },
         {
+            // 中心服节点，建议第二个启动
             "name": "gc-center",
             "type": "go",
             "request": "launch",
             "mode": "debug",
             "program": "${workspaceFolder}/demo_cluster/nodes/main.go",
-            "console" :"integratedTerminal",
+            "cwd": "${workspaceFolder}/demo_cluster/nodes",
+            "console": "integratedTerminal",
             "args": [
                 "center",
                 "--path=../../config/demo-cluster.json",
@@ -49,12 +59,14 @@
             ]
         },
         {
+            // http 节点（8081），同时托管 h5 客户端
             "name": "gc-web-1",
             "type": "go",
             "request": "launch",
             "mode": "debug",
             "program": "${workspaceFolder}/demo_cluster/nodes/main.go",
-            "console" :"integratedTerminal",
+            "cwd": "${workspaceFolder}/demo_cluster/nodes",
+            "console": "integratedTerminal",
             "args": [
                 "web",
                 "--path=../../config/demo-cluster.json",
@@ -62,12 +74,14 @@
             ]
         },
         {
+            // 网关节点：tcp :10011（机器人）、ws :10010（h5 客户端）
             "name": "gc-gate-1",
             "type": "go",
             "request": "launch",
             "mode": "debug",
             "program": "${workspaceFolder}/demo_cluster/nodes/main.go",
-            "console" :"integratedTerminal",
+            "cwd": "${workspaceFolder}/demo_cluster/nodes",
+            "console": "integratedTerminal",
             "args": [
                 "gate",
                 "--path=../../config/demo-cluster.json",
@@ -75,17 +89,49 @@
             ]
         },
         {
+            // 游戏逻辑节点：node 参数必须是纯数字（作为雪花算法节点号）
             "name": "gc-game-10001",
             "type": "go",
             "request": "launch",
             "mode": "debug",
             "program": "${workspaceFolder}/demo_cluster/nodes/main.go",
-            "console" :"integratedTerminal",
+            "cwd": "${workspaceFolder}/demo_cluster/nodes",
+            "console": "integratedTerminal",
             "args": [
                 "game",
                 "--path=../../config/demo-cluster.json",
                 "--node=10001"
             ]
+        },
+        {
+            "name": "----------------",
+            "type": "go",
+            "request": "launch"
+        },
+        {
+            // 压测机器人：先手工把 maxRobotNum 改小再启动
+            "name": "gc-robot-client",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}/demo_cluster/robot_client",
+            "cwd": "${workspaceFolder}/demo_cluster/robot_client",
+            "console": "integratedTerminal"
+        }
+    ],
+    "compounds": [
+        {
+            // 分组：一键同时启动 demo_cluster 的全部五个进程（需先启动 nats）。
+            // 在"运行和调试"下拉框中选择该分组，点击绿色三角即可。
+            "name": "demo-cluster（全部节点）",
+            "configurations": [
+                "gc-master",
+                "gc-center",
+                "gc-web-1",
+                "gc-gate-1",
+                "gc-game-10001"
+            ],
+            "stopAll": true
         }
     ]
 }

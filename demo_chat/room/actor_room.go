@@ -6,18 +6,22 @@
 //     所以 actor 内部的字段(userMap 等)不需要加锁 —— 这是 actor 模型最大的便利。
 //     反过来说: 不要在这些函数里做阻塞操作(比如同步 HTTP), 否则会卡住整个 actor。
 //
-//  2. actor 用"路径"寻址, 路径形如:
+//  2. actor 用"路径"寻址, 路径形如(点号前为空如 ".room" 表示本节点):
 //     两段式  "节点id.actorID"        例如 room-1.room
 //     三段式  "节点id.actorID.子id"   例如 room-1.room.<sid>
 //     路径里点号前为空(如 ".room")表示"本节点"。
 //
-//  3. actor 可以有子 actor(见 main.go 里按 sid 创建的连接子 actor),
+//  3. actor 可以有子 actor(由父 actor 调用 Child().Create 创建),
 //     子 actor 之间互相隔离, 适合"每个玩家/每个房间一个实例"这类场景。
+//
+//  4. 单个 actor 还可以直接通过 Timer() 使用框架内置的时间轮定时器,
+//     回调在本 actor 的 goroutine 上执行, 不需要额外加锁。
 package main
 
 import (
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
@@ -87,19 +91,20 @@ func (p *actorRoom) OnInit() {
 	p.Local().Register("syncMessage", p.syncMessage)
 
 	p.Remote().Register("exit", p.exit)
+
+	// 使用 actor 自带的时间轮定时器: 每 60 秒输出一次当前在线人数。
+	// 回调在 room actor 自己的 goroutine 上执行, 可以安全访问 userMap。
+	p.Timer().Add(60*time.Second, p.reportOnline)
 }
 
-// OnLocalReceived 控制"收到 Local 消息时"的分发方式, 返回 (是否已处理, 是否不再继续分发)。
-//
-// 默认行为: 消息会被继续转发给它对应的子 actor(路径第三段就是子 actor 的 id)。
-// 本示例返回 false, true 表示:
-//   - 不需要框架回调, 由框架直接按注册的函数执行
-//   - 不再往子 actor 转发, 全部在本 actor 内处理
-//
-// 因为聊天室的登录/发消息都由房间统一处理, 不需要每个连接一个子 actor。
-func (*actorRoom) OnLocalReceived(_ *cfacade.Message) (bool, bool) {
-	// 当接收local消息时，直接在当前actor执行(不再路由到子actor)
-	return false, true
+// reportOnline 定时任务: 输出当前房间在线人数(演示 actor Timer 能力)。
+func (p *actorRoom) reportOnline() {
+	clog.Debugf("room online users = %d", len(p.userMap))
+}
+
+// OnStop 在 actor 退出前调用一次, 用来观察 actor 生命周期。
+func (p *actorRoom) OnStop() {
+	clog.Infof("room actor stopped, online users = %d", len(p.userMap))
 }
 
 // login 处理客户端登录。
