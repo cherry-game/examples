@@ -11,6 +11,7 @@ package center
 import (
 	"github.com/cherry-game/cherry"
 	cherryCron "github.com/cherry-game/components/cron"
+	discoveryLog "github.com/cherry-game/examples/demo_cluster/internal/component/discovery_log"
 	"github.com/cherry-game/examples/demo_cluster/internal/data"
 	"github.com/cherry-game/examples/demo_cluster/nodes/center/db"
 	"github.com/cherry-game/examples/demo_cluster/nodes/center/module/account"
@@ -28,6 +29,8 @@ func Run(profileFilePath, nodeID string) {
 
 	// 定时任务组件(cron 表达式调度)
 	app.Register(cherryCron.New())
+	// 注册 discovery 连接状态事件日志组件
+	app.Register(discoveryLog.New())
 	// 策划配表组件: 读取 config/data/ 下的 json 配表, 并提供热重载
 	app.Register(data.New())
 	// 本节点的 db 组件。示例为了简化, 内部并没有真正连库, 见 nodes/center/db/component.go

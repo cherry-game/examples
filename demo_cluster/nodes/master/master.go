@@ -14,6 +14,7 @@ package master
 
 import (
 	"github.com/cherry-game/cherry"
+	discoveryLog "github.com/cherry-game/examples/demo_cluster/internal/component/discovery_log"
 )
 
 // Run 启动 master 节点。
@@ -25,5 +26,9 @@ func Run(profileFilePath, nodeID string) {
 	// master 不接受客户端连接, 若传 true, 引擎会要求提供网络包解析器, 否则启动时报
 	// "net packet parser is nil." 并 panic。
 	app := cherry.Configure(profileFilePath, nodeID, false, cherry.Cluster)
+
+	// 注册 discovery 连接状态事件日志组件, 演示监听 OnConnect/OnDisconnect/OnReconnect。
+	app.Register(discoveryLog.New())
+
 	app.Startup()
 }

@@ -18,6 +18,7 @@ import (
 	cherryCron "github.com/cherry-game/components/cron"
 	cherryGops "github.com/cherry-game/components/gops"
 	checkCenter "github.com/cherry-game/examples/demo_cluster/internal/component/check_center"
+	discoveryLog "github.com/cherry-game/examples/demo_cluster/internal/component/discovery_log"
 	"github.com/cherry-game/examples/demo_cluster/internal/data"
 	"github.com/cherry-game/examples/demo_cluster/nodes/game/db"
 	"github.com/cherry-game/examples/demo_cluster/nodes/game/module/player"
@@ -41,6 +42,8 @@ func Run(profileFilePath, nodeID string) {
 
 	// diagnose
 	app.Register(cherryGops.New())
+	// 注册 discovery 连接状态事件日志组件
+	app.Register(discoveryLog.New())
 	// 注册调度组件
 	app.Register(cherryCron.New())
 	// 注册数据配置组件

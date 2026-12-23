@@ -14,3 +14,4 @@ go.work.sum
 
 # 个人的编辑器配置; .vscode/launch.json 是共享的调试配置, 不忽略
 .vscode/settings.json
+__debug_*
