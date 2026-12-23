@@ -26,6 +26,7 @@ import (
 	"github.com/cherry-game/cherry/net/parser/simple"
 	cherryGops "github.com/cherry-game/components/gops"
 	checkCenter "github.com/cherry-game/examples/demo_cluster/internal/component/check_center"
+	discoveryLog "github.com/cherry-game/examples/demo_cluster/internal/component/discovery_log"
 	"github.com/cherry-game/examples/demo_cluster/internal/data"
 )
 
@@ -46,6 +47,8 @@ func Run(profileFilePath, nodeID string) {
 	app.SetNetParser(netParser)
 
 	app.Register(cherryGops.New())
+	// 注册 discovery 连接状态事件日志组件
+	app.Register(discoveryLog.New())
 	// 注册检则中心服组件，用于检则中心服是否先启动
 	app.Register(checkCenter.New())
 	// 注册数据配表组件，具体详见data-config的使用方法和参数配置

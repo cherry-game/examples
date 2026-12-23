@@ -18,6 +18,7 @@ import (
 	cherryCron "github.com/cherry-game/components/cron"
 	cherryGin "github.com/cherry-game/components/gin"
 	checkCenter "github.com/cherry-game/examples/demo_cluster/internal/component/check_center"
+	discoveryLog "github.com/cherry-game/examples/demo_cluster/internal/component/discovery_log"
 	"github.com/cherry-game/examples/demo_cluster/internal/data"
 	"github.com/cherry-game/examples/demo_cluster/nodes/web/controller"
 	"github.com/cherry-game/examples/demo_cluster/nodes/web/sdk"
@@ -31,6 +32,9 @@ func Run(profileFilePath, nodeID string) {
 
 	// 注册调度组件
 	app.Register(cherryCron.New())
+
+	// 注册 discovery 连接状态事件日志组件
+	app.Register(discoveryLog.New())
 
 	// 注册检查中心服是否启动组件。
 	// 注册/login 都要 rpc 调 center 拿账号和 uid, 所以必须等 center 就绪。
